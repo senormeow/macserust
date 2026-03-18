@@ -1,0 +1,10 @@
+[build]
+target = "m68k-unknown-none-elf"
+
+[target.m68k-unknown-none-elf]
+linker = "/home/esalazar/git/Retro68-build/toolchain/bin/m68k-apple-macos-ld"
+rustflags = ["-C", "linker-flavor=ld", "-C", "target-cpu=M68000"]
+
+[unstable]
+build-std = ["core"]
+build-std-features = ["compiler-builtins-mem"]
