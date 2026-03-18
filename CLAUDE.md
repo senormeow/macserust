@@ -5,7 +5,7 @@ Rust application targeting a real Macintosh SE (68000 CPU, System 6).
 ## Architecture
 
 - `no_std`, `no_main` bare-metal Rust targeting `m68k-unknown-none-elf` (Tier 3, requires nightly)
-- Mac OS Toolbox/OS calls via inline assembly A-line traps in `src/traps.rs`
+- **Hybrid C/Rust**: GCC (Retro68) compiles all Mac Toolbox calls and loop-heavy code in `csrc/helpers.c`. Rust handles program structure in `src/main.rs`. This avoids LLVM m68k codegen bugs.
 - `tools/elf2mac.py` wraps flat binary in CODE 0 (jump table) + CODE 1 as MacBinary
 - `Rez` (Retro68) compiles dialog resources (ALRT, DITL) from `res/macserust.r`
 - Tested with Mini vMac emulator at `~/mac68k/minivmac`
@@ -15,15 +15,17 @@ Rust application targeting a real Macintosh SE (68000 CPU, System 6).
 Requires nightly Rust with `rust-src` component. Building `core` from source (`-Zbuild-std=core`) is expensive — use `-j1` to avoid OOM on WSL. Core is cached after first build.
 
 ```
-make build     # Rust -> ELF (fast after first build)
+make build     # C helpers (GCC) + Rust -> ELF (fast after first build)
 make convert   # ELF -> objcopy -> elf2mac.py (CODE) -> Rez (merge ALRT/DITL) -> MacBinary
 make disk      # Copy MacBinary onto 1440K HFS floppy image via hcopy -m
 make disasm    # Disassemble ELF to verify 68000 instructions
 ```
 
+**IMPORTANT**: cargo does NOT track `csrc/helpers.o` as a dependency. After modifying `csrc/helpers.c`, you must `touch src/main.rs` to force cargo to re-link. Otherwise the old helpers.o stays in the ELF.
+
 ## Toolchain
 
-- Retro68 built at `~/git/Retro68-build/toolchain/` — provides m68k linker, objcopy, objdump
+- Retro68 built at `~/git/Retro68-build/toolchain/` — provides m68k GCC, linker, objcopy, objdump
 - Rez at `~/git/Retro68-build/build-host/Rez/Rez` — resource compiler
 - Rez includes at `~/git/Retro68-build/toolchain/RIncludes/`
 - Retro68 source at `~/git/Retro68/` — reference for resource fork format, Elf2Mac internals
@@ -36,13 +38,34 @@ make disasm    # Disassemble ELF to verify 68000 instructions
 - Do NOT use Elf2Mac as cargo's linker — it changes rustflags which invalidates the core cache and triggers a full rebuild that can crash WSL
 - Keep the multi-step pipeline: cargo builds ELF (for debugging), elf2mac.py creates CODE resources, Rez compiles dialog resources and merges
 - No static mut data — all data must be stack-allocated. The flat binary has no relocation support, so absolute addresses break when the Segment Loader places CODE 1 at its chosen address.
-- 68000 has no hardware multiply — avoid operations that trigger `__mulsi3` (e.g. zeroing large arrays). Use `MaybeUninit` for buffers. A software `__mulsi3` is provided in `src/runtime.rs`.
-- LLVM m68k assembler does not support `clr` with pre-decrement addressing (`clr.l -(sp)`). Use `move.l #0, -(sp)` instead.
 - `link.ld` linker script forces `_start` to be the first symbol in the flat binary. This is critical because `elf2mac.py` hardcodes CODE 1 entry offset as 0 — without this, the Segment Loader may jump into a random function instead of `_start`.
-- Mark helper functions as `#[inline(never)]` to prevent two LLVM m68k codegen issues:
-  1. Inlined code may use MOVE (sets condition codes) instead of MOVEA (doesn't), breaking loop termination
-  2. The optimizer may convert subtraction loops into division, pulling in `__udivsi3`
 - Stack-allocated buffers for QuickDraw globals must be 4-byte aligned (`#[repr(C, align(4))]`). `MaybeUninit<[u8; N]>` has alignment 1 and the compiler may place it at an odd stack offset, causing 68000 Address Error.
+- Never call `assume_init()` on `MaybeUninit` buffers filled by C — LLVM generates massive byte-shuffling codegen (endian reassembly). Just pass raw pointers to C functions and keep buffers as `MaybeUninit`.
+
+## LLVM m68k Backend Bugs
+
+- **Condition code bug**: MOVE.L to data registers sets condition codes on real 68000, but LLVM doesn't model this. The register allocator inserts MOVE between CMP and Bcc, corrupting flags. Breaks loops at opt-level > 0. Workaround: move all loops to GCC-compiled C code.
+- **Illegal instruction at opt-level=0**: LLVM SIGSEGV when compiling compiler_builtins; unidentified crashes in the resulting binary.
+- **Loop idiom recognition**: LLVM converts subtraction-based digit loops into `__udivsi3`/`__mulsi3` calls at opt-level=3.
+
+## ABI Mismatch: LLVM vs GCC on m68k
+
+**CRITICAL**: LLVM's m68k `extern "C"` uses the SysV ABI which promotes all arguments to 32 bits. GCC's `m68k-apple-macos` target uses the classic Mac ABI which passes `int16_t` as 16 bits on the stack.
+
+- All C helper functions called from Rust with 16-bit parameters MUST declare those parameters as `int` (32-bit) in both the C signature and the Rust `extern "C"` declaration.
+- Example: `int mac_alert(int alert_id)` in C, `fn mac_alert(alert_id: i32) -> i32` in Rust.
+- If you use `int16_t`/`i16`, the callee reads the wrong stack offset and gets garbage (typically 0 for small values due to big-endian layout).
+- 32-bit and pointer types are unaffected (both ABIs agree on their size).
+
+## Position-Independent Code (PIC) Requirements
+
+The flat binary is loaded at a runtime address by the Segment Loader. All code must be position-independent.
+
+- Rust is compiled with `-C relocation-model=pic` — LLVM generates PC-relative calls (`jsr %pc@(offset)`).
+- C helpers are compiled with `-fPIC` — GCC generates PC-relative calls.
+- **libgcc trap**: libgcc's math functions (`__udivsi3`, `__mulsi3`) are leaf functions (no calls) and work fine. But `__umodsi3` calls `__udivsi3` and `__mulsi3` with **absolute JSR** (opcode `4eb9`). The 68000's 24-bit address bus wraps the link address `0x80000xxx` into low memory globals, causing crashes. Fix: provide a self-contained PIC `__umodsi3` in `csrc/helpers.c` that overrides libgcc's version.
+- **Verify with**: `make disasm | grep '4eb9'` — there should be ZERO absolute JSR instructions in the final binary.
+- Rust's `compiler_builtins` also provides weak (`W`) `__umodsi3` — our strong definition in helpers.o overrides it.
 
 ## Trap Calling Convention
 
@@ -50,4 +73,4 @@ make disasm    # Disassemble ELF to verify 68000 instructions
 - For functions returning a value: push space for result FIRST, then params, then trap. Pop result after.
 - OS traps (e.g. memory manager): load params into registers, emit `.short 0xANNN`
 - Trap words are 68000 A-line exceptions — the trap dispatcher routes them
-- **All trap asm blocks MUST declare clobbers**: `lateout("d0") _, lateout("d1") _, lateout("d2") _, lateout("a0") _, lateout("a1") _`. Without these, the compiler may place live values in caller-saved registers across trap calls, leading to silent corruption.
+- All trap calls are now in `csrc/helpers.c` using Retro68's Universal Interface headers (ONEWORDINLINE/TWOWORDINLINE macros). `src/traps.rs` exists but is no longer imported.

@@ -21,7 +21,8 @@ resource 'DITL' (128) {
 		StaticText { enabled,
 			"Hello from Rust on Mac SE!\r"
 			"\r"
-			"fib(^1) = ^0"
+			"fib(^1) = ^0\r"
+			"Time: ^2"
 		};
 	}
 };

@@ -1,19 +1,10 @@
 //! Software runtime support for 68000
 //!
-//! The 68000 only has 16-bit multiply (MULU/MULS).
-//! The compiler needs 32-bit multiply (__mulsi3) for general code.
-
-/// 32-bit unsigned multiply via shift-and-add.
-/// Required by compiler_builtins on m68k when targeting pure 68000.
-#[unsafe(no_mangle)]
-pub extern "C" fn __mulsi3(mut a: u32, mut b: u32) -> u32 {
-    let mut result: u32 = 0;
-    while b != 0 {
-        if b & 1 != 0 {
-            result = result.wrapping_add(a);
-        }
-        a <<= 1;
-        b >>= 1;
-    }
-    result
-}
+//! The 68000 only has 16-bit multiply (MULU/MULS). 32-bit multiply/divide
+//! functions (__mulsi3, __udivsi3, etc.) are provided by Retro68's libgcc,
+//! which is compiled with GCC's correct m68k backend.
+//!
+//! LLVM's m68k backend has a codegen bug where MOVE.L to a data register
+//! (which sets condition codes on real 68000) is inserted between comparisons
+//! and branches, corrupting the CC. This makes compiler-generated division
+//! loops produce wrong results. Using GCC's libgcc sidesteps this entirely.

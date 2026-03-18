@@ -9,18 +9,30 @@ APP_NAME := MacSeRust
 DSK      := $(APP_NAME).dsk
 BLANK    := $(HOME)/mac68k/blanks-1.1/1440K.dsk
 
+GCC      := $(RETRO68)/bin/m68k-apple-macos-gcc
 OBJCOPY  := $(RETRO68)/bin/m68k-apple-macos-objcopy
 OBJDUMP  := $(RETRO68)/bin/m68k-apple-macos-objdump
 REZ      := $(HOME)/git/Retro68-build/build-host/Rez/Rez
 RINC     := $(RETRO68)/RIncludes
+CINC     := $(RETRO68)/m68k-apple-macos/include
+
+# C helpers compiled with GCC (correct m68k codegen)
+HELPERS_C := csrc/helpers.c
+HELPERS_O := csrc/helpers.o
 
 # -j1 keeps memory usage low when building core from source
 CARGO_FLAGS := -Zbuild-std=core --release -j1
 
 .PHONY: build convert disk disasm clean
 
-# Step 1: Compile Rust to m68k ELF
-build:
+# Step 0: Compile C helpers with Retro68 GCC
+# Touch main.rs so cargo knows to re-link (it doesn't track helpers.o)
+$(HELPERS_O): $(HELPERS_C)
+	$(GCC) -O2 -fPIC -mcpu=68000 -I $(CINC) -c $< -o $@
+	touch src/main.rs
+
+# Step 1: Compile Rust to m68k ELF (links helpers.o via rustflags)
+build: $(HELPERS_O)
 	cargo build $(CARGO_FLAGS)
 
 # Step 2: Extract flat binary from ELF
@@ -48,4 +60,4 @@ disasm: build
 
 clean:
 	cargo clean
-	rm -f $(DSK)
+	rm -f $(DSK) $(HELPERS_O)

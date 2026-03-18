@@ -7,4 +7,7 @@ rustflags = [
     "-C", "target-cpu=M68000",
     "-C", "relocation-model=pic",
     "-C", "link-arg=-T/home/esalazar/rust/macserust/link.ld",
+    "-C", "link-arg=/home/esalazar/rust/macserust/csrc/helpers.o",
+    "-C", "link-arg=-L/home/esalazar/git/Retro68-build/toolchain/lib/gcc/m68k-apple-macos/12.2.0",
+    "-C", "link-arg=-lgcc",
 ]
