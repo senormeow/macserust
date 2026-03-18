@@ -14,8 +14,23 @@ unsafe extern "C" {
     fn mac_param_text(s0: *const u8, s1: *const u8, s2: *const u8, s3: *const u8);
     fn mac_alert(alert_id: i32) -> i32;
     fn mac_exit_to_shell() -> !;
-    fn fibonacci(n: u32) -> u32;
     fn u32_to_pstr(n: u32, buf: *mut u8);
+}
+
+/// Fibonacci in pure Rust. #[inline(never)] prevents LLVM from inlining
+/// into _start where the optimizer might break the loop codegen.
+#[inline(never)]
+fn fibonacci(n: u32) -> u32 {
+    let mut a: u32 = 0;
+    let mut b: u32 = 1;
+    let mut i: u32 = 0;
+    while i < n {
+        let tmp = a + b;
+        a = b;
+        b = tmp;
+        i += 1;
+    }
+    a
 }
 
 /// 4-byte aligned buffer for QuickDraw globals.
