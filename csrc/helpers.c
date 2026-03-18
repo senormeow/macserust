@@ -21,9 +21,21 @@
 
 #include <stdint.h>
 
+/* Minimal memcpy — no libc in bare-metal. GCC emits memcpy for
+ * struct/string copies with -fPIC (copies .rodata to stack). */
+void *memcpy(void *dst, const void *src, unsigned long n)
+{
+    uint8_t *d = dst;
+    const uint8_t *s = src;
+    while (n--)
+        *d++ = *s++;
+    return dst;
+}
+
 /* --- Toolbox initialization --- */
 
-void mac_init_toolbox(void *qd_port_ptr) {
+void mac_init_toolbox(void *qd_port_ptr)
+{
     InitGraf(qd_port_ptr);
     InitFonts();
     InitWindows();
@@ -34,17 +46,20 @@ void mac_init_toolbox(void *qd_port_ptr) {
 
 /* --- System utilities --- */
 
-uint32_t mac_tick_count(void) {
+uint32_t mac_tick_count(void)
+{
     return (uint32_t)TickCount();
 }
 
-void mac_exit_to_shell(void) {
+void mac_exit_to_shell(void)
+{
     ExitToShell();
 }
 
 /* --- Date/Time --- */
 
-void mac_get_time_pstr(uint8_t *buf) {
+void mac_get_time_pstr(uint8_t *buf)
+{
     unsigned long secs;
     DateTimeRec dt;
     GetDateTime(&secs);
@@ -63,7 +78,8 @@ void mac_get_time_pstr(uint8_t *buf) {
 /* --- Dialog Manager --- */
 
 void mac_param_text(const uint8_t *s0, const uint8_t *s1,
-                    const uint8_t *s2, const uint8_t *s3) {
+                    const uint8_t *s2, const uint8_t *s3)
+{
     ParamText((ConstStr255Param)s0, (ConstStr255Param)s1,
               (ConstStr255Param)s2, (ConstStr255Param)s3);
 }
@@ -75,11 +91,12 @@ void mac_param_text(const uint8_t *s0, const uint8_t *s1,
  * Using int avoids the ABI mismatch at the Rust→C boundary.
  */
 
-int mac_alert(int alert_id) {
+int mac_alert(int alert_id)
+{
     return Alert((int16_t)alert_id, NULL);
 }
 
-/* --- QuickDraw drawing (for Ferris later) --- */
+/* --- QuickDraw drawing --- */
 
 void mac_move_to(int h, int v) { MoveTo(h, v); }
 void mac_line_to(int h, int v) { LineTo(h, v); }
@@ -91,25 +108,58 @@ void mac_paint_rect(const Rect *r) { PaintRect(r); }
 void mac_erase_rect(const Rect *r) { EraseRect(r); }
 void mac_frame_oval(const Rect *r) { FrameOval(r); }
 void mac_paint_oval(const Rect *r) { PaintOval(r); }
-void mac_frame_round_rect(const Rect *r, int ow, int oh) {
+void mac_erase_oval(const Rect *r) { EraseOval(r); }
+void mac_frame_round_rect(const Rect *r, int ow, int oh)
+{
     FrameRoundRect(r, ow, oh);
+}
+void mac_frame_arc(const Rect *r, int start, int arc)
+{
+    FrameArc(r, start, arc);
 }
 void mac_fore_color(int32_t color) { ForeColor(color); }
 void mac_back_color(int32_t color) { BackColor(color); }
-/* SysBeep not in available headers — use inline trap directly */
-void mac_sys_beep(int duration) {
-    asm volatile(
-        "move.w %0, -(%%sp)\n\t"
-        ".short 0xA9C8"
-        : : "d"(duration) : "d0", "d1", "d2", "a0", "a1"
-    );
+
+/* --- Window management --- */
+
+#include <Events.h>
+
+void mac_init_cursor(void) { InitCursor(); }
+
+uint32_t mac_new_window_simple(const Rect *bounds, const uint8_t *title)
+{
+    WindowPtr result = NewWindow(NULL, bounds, (ConstStr255Param)title,
+                                 1, 4, (WindowPtr)-1, 1, 0);
+    return (uint32_t)result;
+}
+
+void mac_set_port(void *port) { SetPort((GrafPtr)port); }
+
+/* --- Text drawing --- */
+
+void mac_text_font(int font) { TextFont((short)font); }
+void mac_text_size(int size) { TextSize((short)size); }
+void mac_draw_string(const uint8_t *s) { DrawString((ConstStr255Param)s); }
+
+/* --- Event loop (kept in C — LLVM m68k loop bug) --- */
+
+void mac_wait_click_or_key(void)
+{
+    EventRecord evt;
+    while (1)
+    {
+        if (GetNextEvent(mDownMask | keyDownMask, &evt))
+            break;
+    }
 }
 
 /* --- Pure computation (loops that LLVM m68k can't compile correctly) --- */
 
-uint32_t fibonacci(uint32_t n) {
+uint32_t fibonacci(uint32_t n)
+{
     uint32_t a = 0, b = 1;
-    for (uint32_t i = 0; i < n; i++) {
+    for (uint32_t i = 0; i < n; i++)
+    {
         uint32_t tmp = a + b;
         a = b;
         b = tmp;
@@ -119,14 +169,29 @@ uint32_t fibonacci(uint32_t n) {
 
 /* Convert uint32 to Pascal string using only subtraction.
  * Avoids __udivsi3/__umodsi3 which have PIC issues with libgcc. */
-void u32_to_pstr(uint32_t n, uint8_t *buf) {
-    if (n == 0) { buf[0] = 1; buf[1] = '0'; return; }
+void u32_to_pstr(uint32_t n, uint8_t *buf)
+{
+    if (n == 0)
+    {
+        buf[0] = 1;
+        buf[1] = '0';
+        return;
+    }
     int pos = 1;
     int started = 0;
     uint8_t d;
-#define DIGIT(pow) \
-    d = 0; while (n >= (pow)) { n -= (pow); d++; } \
-    if (d || started) { buf[pos++] = '0' + d; started = 1; }
+#define DIGIT(pow)            \
+    d = 0;                    \
+    while (n >= (pow))        \
+    {                         \
+        n -= (pow);           \
+        d++;                  \
+    }                         \
+    if (d || started)         \
+    {                         \
+        buf[pos++] = '0' + d; \
+        started = 1;          \
+    }
     DIGIT(1000000000u)
     DIGIT(100000000u)
     DIGIT(10000000u)

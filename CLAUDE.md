@@ -5,7 +5,7 @@ Rust application targeting a real Macintosh SE (68000 CPU, System 6).
 ## Architecture
 
 - `no_std`, `no_main` bare-metal Rust targeting `m68k-unknown-none-elf` (Tier 3, requires nightly)
-- **Hybrid C/Rust**: GCC (Retro68) compiles all Mac Toolbox calls and loop-heavy code in `csrc/helpers.c`. Rust handles program structure in `src/main.rs`. This avoids LLVM m68k codegen bugs.
+- **Hybrid C/Rust**: GCC (Retro68) compiles Mac Toolbox wrappers, event loops, and the simple `NewWindow` helper in `csrc/helpers.c`. Rust owns program structure and Ferris drawing in `src/main.rs`. This avoids LLVM m68k codegen bugs in known-problem areas while keeping drawing logic in Rust.
 - `tools/elf2mac.py` wraps flat binary in CODE 0 (jump table) + CODE 1 as MacBinary
 - `Rez` (Retro68) compiles dialog resources (ALRT, DITL) from `res/macserust.r`
 - Tested with Mini vMac emulator at `~/mac68k/minivmac`
@@ -55,7 +55,9 @@ make disasm    # Disassemble ELF to verify 68000 instructions
 - All C helper functions called from Rust with 16-bit parameters MUST declare those parameters as `int` (32-bit) in both the C signature and the Rust `extern "C"` declaration.
 - Example: `int mac_alert(int alert_id)` in C, `fn mac_alert(alert_id: i32) -> i32` in Rust.
 - If you use `int16_t`/`i16`, the callee reads the wrong stack offset and gets garbage (typically 0 for small values due to big-endian layout).
-- 32-bit and pointer types are unaffected (both ABIs agree on their size).
+- 32-bit arguments and pointer arguments are unaffected (both ABIs agree on their size).
+- **Pointer return values are NOT safe across the Rust/GCC boundary.** GCC returns `void *` in `%d0` (data register), but LLVM's SysV ABI reads pointer return types from `%a0` (address register). Rust gets garbage and crashes. Fix: return `uint32_t`/`u32` instead of `void *`/`*mut u8`, and cast on the Rust side. The current code does this in `mac_new_window_simple`.
+- For complex Toolbox calls with many narrow-type parameters (Boolean, short), prefer "simplified" C wrappers that hardcode the narrow values and only expose pointer/32-bit params to Rust. See `mac_new_window_simple` which hardcodes visible, procID, goAway, refCon inside C.
 
 ## Position-Independent Code (PIC) Requirements
 
@@ -63,6 +65,8 @@ The flat binary is loaded at a runtime address by the Segment Loader. All code m
 
 - Rust is compiled with `-C relocation-model=pic` — LLVM generates PC-relative calls (`jsr %pc@(offset)`).
 - C helpers are compiled with `-fPIC` — GCC generates PC-relative calls.
+- Do not build large C helpers by calling your own exported helper wrappers. GCC may route those calls through a GOT (`lea _GLOBAL_OFFSET_TABLE_, %a5` then `jsr %a0@`), which relies on linked absolute addresses that are not safe in this flat-binary loader model. For complex helpers, call Toolbox/QuickDraw APIs directly so the compiler emits inline trap words instead of GOT indirections.
+- Avoid manual stack-building wrappers for complex Toolbox calls when a direct GCC-compiled helper is sufficient. The earlier handwritten `mac_new_window` trap wrapper was removed because its inline asm adjusted `%sp`, which let GCC materialize later operands from the wrong stack slots.
 - **libgcc trap**: libgcc's math functions (`__udivsi3`, `__mulsi3`) are leaf functions (no calls) and work fine. But `__umodsi3` calls `__udivsi3` and `__mulsi3` with **absolute JSR** (opcode `4eb9`). The 68000's 24-bit address bus wraps the link address `0x80000xxx` into low memory globals, causing crashes. Fix: provide a self-contained PIC `__umodsi3` in `csrc/helpers.c` that overrides libgcc's version.
 - **Verify with**: `make disasm | grep '4eb9'` — there should be ZERO absolute JSR instructions in the final binary.
 - Rust's `compiler_builtins` also provides weak (`W`) `__umodsi3` — our strong definition in helpers.o overrides it.
@@ -73,4 +77,4 @@ The flat binary is loaded at a runtime address by the Segment Loader. All code m
 - For functions returning a value: push space for result FIRST, then params, then trap. Pop result after.
 - OS traps (e.g. memory manager): load params into registers, emit `.short 0xANNN`
 - Trap words are 68000 A-line exceptions — the trap dispatcher routes them
-- All trap calls are now in `csrc/helpers.c` using Retro68's Universal Interface headers (ONEWORDINLINE/TWOWORDINLINE macros). `src/traps.rs` exists but is no longer imported.
+- Active trap wrappers are in `csrc/helpers.c` using Retro68's Universal Interface headers (ONEWORDINLINE/TWOWORDINLINE macros). `src/traps.rs` exists for reference but is not imported.

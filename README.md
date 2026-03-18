@@ -1,8 +1,8 @@
 # Rust for the Mac SE
 
-A working Rust application that runs on a real Apple Macintosh SE (68000 CPU, System 6). Uses `no_std` bare-metal Rust with inline assembly to call Mac OS Toolbox traps directly.
+A working Rust application that runs on a real Apple Macintosh SE (68000 CPU, System 6). It uses `no_std` bare-metal Rust for program structure and Ferris drawing, with a small GCC-compiled C shim for Mac Toolbox wrappers and event handling.
 
-Currently displays an alert dialog: **"Hello from Rust on Mac SE!"**
+Currently opens a Macintosh document window and draws Ferris from Rust.
 
 ## How It Works
 
@@ -12,17 +12,18 @@ Currently displays an alert dialog: **"Hello from Rust on Mac SE!"**
 4. `Rez` (from Retro68) compiles ALRT/DITL dialog resources and merges with CODE
 5. `hcopy` places the final MacBinary onto an HFS floppy disk image
 
-Mac OS Toolbox calls (InitGraf, InitWindows, Alert, ExitToShell, etc.) are made via 68000 A-line trap inline assembly in `src/traps.rs`.
+Toolbox and QuickDraw wrappers live in `csrc/helpers.c`, compiled with Retro68 GCC to avoid LLVM m68k backend bugs in the trap-heavy and loop-heavy paths.
 
 ## Build
 
 Requires:
+
 - Rust nightly with `rust-src` component (`rustup component add rust-src --toolchain nightly`)
 - Retro68 toolchain built at `~/git/Retro68-build/toolchain/`
 - hfsutils (`hmount`, `hcopy`, `humount`)
 
 ```
-make build     # Rust -> m68k ELF (fast after first core build)
+make build     # C helpers + Rust -> m68k ELF (fast after first core build)
 make convert   # ELF -> flat binary -> MacBinary with Rez resources
 make disk      # Create 1440K HFS floppy image with the application
 make disasm    # Disassemble ELF to verify 68000 instructions
@@ -36,8 +37,8 @@ make disasm    # Disassemble ELF to verify 68000 instructions
 
 ## Project Structure
 
-- `src/main.rs` — Entry point: initializes Toolbox managers, shows alert dialog
-- `src/traps.rs` — Mac OS Trap wrappers via inline assembly
+- `src/main.rs` — Entry point and Ferris drawing logic in Rust
+- `csrc/helpers.c` — Toolbox, QuickDraw, window, and event-loop wrappers compiled with GCC
 - `res/macserust.r` — Rez resource definitions (ALRT, DITL)
 - `tools/elf2mac.py` — Converts flat m68k binary to MacBinary with CODE resources
 - `.cargo/config.toml` — Cross-compilation config for m68k-unknown-none-elf
@@ -47,5 +48,5 @@ make disasm    # Disassemble ELF to verify 68000 instructions
 - [x] Get m68k-unknown-none-elf target with no_std
 - [x] Use inline assembly to call Mac Toolbox traps
 - [x] Use Rez resource compiler to create proper Mac application
-- [x] Display a dialog on a real (emulated) Mac SE
+- [x] Draw Ferris in a real window on a real (emulated) Mac SE
 - [ ] Eventually link with Coco or other libraries
