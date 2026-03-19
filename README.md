@@ -4,6 +4,8 @@ A working Rust application that runs on a real Apple Macintosh SE (68000 CPU, Sy
 
 Currently opens a Macintosh document window and draws Ferris from Rust.
 
+![Mac SE](assets/mac_se_rust.jpg)
+
 ## How It Works
 
 1. Rust compiles to m68k ELF via the `m68k-unknown-none-elf` Tier 3 target (nightly)
